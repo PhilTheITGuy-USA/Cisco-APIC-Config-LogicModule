@@ -13,7 +13,8 @@ hour and alerts on every change. It is read only: one login, one query at a time
 
 ## Install
 
-1. Build: `python build/build.py`. The module is `dist/Cisco_APIC_Config.json`.
+1. Download `dist/Cisco_APIC_Config.json`. (After changing the source, `python build/build.py`
+   rebuilds it.)
 2. In the portal: Modules > My Module Toolbox > Add, and import that file. Nothing is collected yet.
 3. On **one** APIC in **one** fabric, set the property `apic.config.collect` to `true`. Set it on the
    resource itself, never on a group: groups can also hold leaf, spine and CIMC resources, and every

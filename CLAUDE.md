@@ -29,7 +29,8 @@ tracked files use `FabA` to `FabD`, `UK1` and `UK2`.
   or ship. **Trust them: many customers run them without failures** (user, 2026-12-16). Where they and
   the design differ on how to talk to the APIC, follow them.
 - `tools/apic_probe*.txt` -- the read-only probes, pasted by hand into a Test Script.
-- `dist/` is generated and gitignored.
+- `dist/` is generated, never edited by hand, and **committed here** (user, 2026-12-16), unlike the
+  other suites: rebuild and commit it with every change to `modules/`, `scripts/` or `build/`.
 
 ## Commands
 
