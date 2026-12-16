@@ -1,0 +1,13 @@
+{
+  "name": "Cisco_APIC_Config",
+  "displayedAs": "Cisco APIC Configuration",
+  "group": "Cisco APIC",
+  "description": "Collects the configuration of a Cisco ACI fabric from the APIC REST API (tenants, access policies, fabric policies, users and security) and alerts on every change.",
+  "appliesTo": "hasCategory(\"CiscoAPIC\") && apic.api.user && apic.api.pass && apic.config.collect == \"true\"",
+  "searchKeywords": "cisco,aci,apic,configuration,config,tenant,epg,bridge domain,l3out,contract,fabric",
+  "technicalNotes": "Requirements: apic.api.user and apic.api.pass (apic.api.port optional, default 443), the same properties as LogicMonitor's Cisco APIC package, for an APIC user with the read-only role. Collector 35.003 or later, which provides the cisco.apic snippet. Read only: one login, one query at a time, one logout per run.\n\nSet apic.config.collect=true on ONE APIC in each fabric, on the resource itself and never on a group. Every controller holds the same configuration, so a second one would repeat every alert. If that APIC is unreachable, the run uses another controller it has learned; a rejected login is not repeated elsewhere.\n\nInstances: each tenant always has six (L3Outs, Routing, Apps and EPGs, Networks, Contracts, Other), and the fabric has six (four for access policies, one for fabric policies, one for users and security). Other holds every type not listed, so nothing is dropped. One line per object: its name relative to the tenant or policy tree, its class, and the settings that have a value.\n\nOptional properties: apic.config.hosts (comma-separated controller addresses to use instead of the resource's own), apic.config.tenant.include and apic.config.tenant.exclude (regular expressions that match the whole tenant name), apic.config.ignore.attrs and apic.config.ignore.classes (comma-separated; classes are regular expressions), apic.config.fabric (fabric name) or apic.config.fabric.regex (first group, matched against the display name).\n\nAlerts: ConfigChange warns on every change, and clears when acknowledged or after 24 hours. RetrievalTest warns when a configuration cannot be collected twice in a row.\n\nSize limit: LogicMonitor stores at most 3 MiB per configuration. An instance over 2.8 MiB is not collected at all. A tree that cannot be read in full is left out of that run; it is never stored in part.\n\nSensitive content: anyone who can view configurations in the portal can read these, including user names and network addresses.",
+  "collectionInterval": "1h",
+  "discoveryInterval": "60m",
+  "adScript": "Cisco_APIC_Config.ad.groovy",
+  "collectScript": "Cisco_APIC_Config.collect.groovy"
+}

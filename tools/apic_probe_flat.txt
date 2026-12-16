@@ -1,0 +1,171 @@
+//!/lib-groovy/v4
+/*
+ * Second read-only probe for the Cisco_APIC_Config design. NOT a module: run it once, by hand, as
+ * a Test Script against ONE APIC, and cancel the editor without saving.
+ *
+ * The first probe (apic_probe.groovy) found that rsp-subtree=full with config-only returns nested
+ * objects with neither dn nor rn, so they cannot be named. Only the object queried had its dn.
+ * This one asks for the same objects as a flat list (query-target=subtree), where each should
+ * carry its own dn, and measures the text the module would write, whole and split by kind.
+ *
+ * One login, GETs one at a time, logout. It prints counts, sizes, timings, APIC class names and the
+ * fixed prefixes of object names (BD, out, ap), never configuration values. A tenant is numbered
+ * unless it is one of ACI's own three: common, infra, mgmt.
+ */
+import com.santaba.agent.groovy.utils.GroovyScriptHelper as GSH
+import com.logicmonitor.mod.Snippets
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+
+long BUDGET_SECONDS = 75          // no new query starts after this
+String FLAT_QUERY = 'query-target=subtree&rsp-prop-include=config-only'
+
+if (!binding.hasVariable('hostProps')) {
+    println 'PROBE: no hostProps. Run this as a Test Script against an APIC resource.'
+    return 1
+}
+String host = hostProps.get('system.hostname')
+String user = hostProps.get('apic.api.user')
+String pass = hostProps.get('apic.api.pass')
+String port = hostProps.get('apic.api.port') ?: '443'
+if (!host || !user || !pass) {
+    println 'PROBE: system.hostname, apic.api.user or apic.api.pass is not set on this resource.'
+    return 1
+}
+String base = "https://${host}:${port}"
+long started = System.currentTimeMillis()
+def elapsed = { -> (System.currentTimeMillis() - started) / 1000.0 }
+def kib = { long bytes -> "${(bytes + 1023).intdiv(1024)} KiB" }
+
+// The snippet's exception carries the APIC's answer. Print only its error text, and never a dn.
+def why = { Throwable t ->
+    def m = String.valueOf(t.message) =~ /"text":"([^"]*)"/
+    String text = m.find() ? m.group(1).replace(host, '<apic>').replaceAll(/uni\/\S+/, '<dn>') : ''
+    "${t.getClass().name} ${text.take(160)}"
+}
+
+def modLoader = GSH.getInstance(GroovySystem.version)
+    .getScript('Snippets', Snippets.getLoader()).withBinding(getBinding())
+def lmAPIC = modLoader.load('cisco.apic', '0')
+def cookieHolder = [null]
+
+// One line per object: dn relative to the object queried, class, sorted attributes that are set.
+def read = { String dn ->
+    long t0 = System.currentTimeMillis()
+    def answer = lmAPIC.getData("${base}/api/mo/${dn}.json?${FLAT_QUERY}".toString(), cookieHolder[0])
+    def r = [ms: 0L, objects: answer.imdata.size(), total: answer.totalCount, noDn: 0, outside: 0, bytes: 0L,
+             fullDnBytes: 0L, kinds: [:], tops: [:], state: new TreeMap(), lines: []]
+    answer.imdata.each { Map node ->
+        node.each { String cls, body ->
+            Map attrs = body.attributes ?: [:]
+            if (!attrs.dn) { r.noDn++; return }
+            String full = attrs.dn
+            String rel = full == dn ? '.' : full.startsWith(dn + '/') ? full.substring(dn.length() + 1) : null
+            if (rel == null) { r.outside++; rel = full }
+            def shown = attrs.keySet().sort()
+                .findAll { !(it in ['dn', 'rn']) && attrs[it] != null && String.valueOf(attrs[it]) != '' }
+                .collect { it + '=' + attrs[it] }
+            if (attrs.state) { r.state[cls] = (r.state[cls] ?: 0) + 1 }
+            String line = rel + ' [' + cls + '] ' + shown.join(' ')
+            long size = line.getBytes('UTF-8').length + 1
+            r.lines << line
+            r.bytes += size
+            r.fullDnBytes += size + (full.length() - rel.length())
+            // The first relative name up to the '/' that ends it; a '/' inside [...] does not.
+            int depth = 0, end = 0
+            while (end < rel.length() && !(rel[end] == '/' && depth == 0)) {
+                if (rel[end] == '[') { depth++ } else if (rel[end] == ']') { depth-- }
+                end++
+            }
+            String top = rel.substring(0, end)
+            String kind = top == '.' ? '.' : (top =~ /^[A-Za-z0-9]*/)[0]
+            r.kinds[kind] = (r.kinds[kind] ?: 0L) + size
+            def key = [kind, top]
+            r.tops[key] = (r.tops[key] ?: 0L) + size
+        }
+    }
+    r.lines.sort()
+    def digest = MessageDigest.getInstance('SHA-256')
+    r.lines.each { digest.update((it + '\n').getBytes('UTF-8')) }
+    r.hash = digest.digest().encodeHex().toString()
+    r.ms = System.currentTimeMillis() - t0
+    r
+}
+
+try {
+    cookieHolder[0] = lmAPIC.getCookie("${base}/api/aaaLogin.json".toString(),
+        JsonOutput.toJson([aaaUser: [attributes: [name: user, pwd: pass]]]))
+} catch (Throwable t) {
+    println "PROBE: login failed: ${t.getClass().name}"
+    return 1
+}
+if (!cookieHolder[0] || cookieHolder[0].size() <= 'APIC-Cookie='.size()) {
+    println 'PROBE: login returned no token. Stopping; not trying again.'
+    return 1
+}
+
+boolean finished = false
+try {
+    def targets = [['infra policies', 'uni/infra'], ['fabric', 'uni/fabric'], ['aaa', 'uni/userext']]
+    lmAPIC.getData("${base}/api/node/class/fvTenant.json".toString(), cookieHolder[0]).imdata
+        .collect { it.fvTenant.attributes }.eachWithIndex { t, n ->
+            String label = t.name in ['common', 'infra', 'mgmt'] ? 'tenant ' + t.name : 'tenant #' + (n + 1)
+            targets << [label, t.dn]
+        }
+
+    def results = []
+    println '=== 1. Flat config-only query'
+    targets.each { String label, String dn ->
+        if (elapsed() > BUDGET_SECONDS) { println "${label}: skipped for time"; return }
+        try {
+            def r = read(dn)
+            println "${label}: objects=${r.objects} totalCount=${r.total} without dn=${r.noDn} outside=${r.outside} " +
+                "text=${kib(r.bytes)} (${kib(r.fullDnBytes)} with full dn) time=${r.ms} ms"
+            results << [label: label, dn: dn, r: r]
+        } catch (Throwable t) {
+            println "${label}: failed: ${why(t)}"
+        }
+    }
+
+    println '=== 2. Size by kind of top-level object (count, total, largest single one)'
+    results.findAll { it.r.bytes > 500 * 1024 }.each { x ->
+        println "${x.label}:"
+        x.r.kinds.sort { -it.value }.take(12).each { String kind, long size ->
+            def ones = x.r.tops.findAll { it.key[0] == kind }.values()
+            println "  ${kind}: ${ones.size()}, ${kib(size)}, ${kib(ones.max())}"
+        }
+    }
+
+    println '=== 3. Largest two, read again'
+    results.sort { -it.r.bytes }.take(2).each { x ->
+        if (elapsed() > BUDGET_SECONDS) { println "${x.label}: skipped for time"; return }
+        try {
+            def again = read(x.dn)
+            if (again.hash == x.r.hash) { println "${x.label}: identical"; return }
+            // HashSet, not Groovy's minus, which is far too slow on tens of thousands of lines.
+            def before = new HashSet(x.r.lines), after = new HashSet(again.lines)
+            def changed = x.r.lines.findAll { !after.contains(it) } + again.lines.findAll { !before.contains(it) }
+            println "${x.label}: DIFFERENT, lines by class: " +
+                changed.collect { (it =~ / \[(\w+)\] /)[0][1] }.countBy { it }
+        } catch (Throwable t) {
+            println "${x.label}: failed: ${why(t)}"
+        }
+    }
+
+    println '=== 4. Classes that return a "state" attribute'
+    def state = new TreeMap()
+    results.each { x -> x.r.state.each { k, v -> state[k] = (state[k] ?: 0) + v } }
+    println state ?: 'none'
+    finished = true
+} catch (Throwable t) {
+    println "PROBE: stopped: ${why(t)}"
+} finally {
+    try {
+        lmAPIC.logoutSession("${base}/api/aaaLogout.json".toString(), cookieHolder[0])
+        println 'logged out'
+    } catch (Throwable t) {
+        println "logout threw ${t.getClass().name}; the session expires by itself"
+    }
+    println "=== Probe ${finished ? 'complete' : 'DID NOT FINISH'}, ${elapsed()} s"
+}
+return 0

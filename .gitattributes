@@ -1,0 +1,3 @@
+* text=auto
+*.groovy text eol=lf
+tests/** text eol=lf

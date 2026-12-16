@@ -1,0 +1,33 @@
+# Verification for the Cisco APIC ConfigSource. Run from the repository root, after
+# python build/build.py (both jobs read dist/, not the sources):
+#
+#   docker compose -f tests/docker-compose.yml run --rm compile   groovyc every assembled script
+#   docker compose -f tests/docker-compose.yml run --rm tests     harness against a fake cisco.apic
+#
+# Groovy 4. The Collector the probes ran on had Groovy 4.0.15 on Java 21 (2026-12-16).
+
+name: cisco-apic-config
+services:
+  compile:
+    image: groovy:4-jdk21
+    working_dir: /work
+    volumes:
+      - ..:/work
+    command: >
+      sh -c '
+      status=0;
+      for f in dist/scripts/*.groovy; do
+        if groovyc -cp tests/stubs -d /tmp/classes "$$f" 2>/tmp/err; then
+          echo "PASS  $$f";
+        else
+          status=1; echo "FAIL  $$f"; sed "s/^/      /" /tmp/err;
+        fi;
+      done;
+      exit $$status'
+
+  tests:
+    image: groovy:4-jdk21
+    working_dir: /work
+    volumes:
+      - ..:/work
+    command: groovy -cp tests:tests/stubs tests/harness.groovy

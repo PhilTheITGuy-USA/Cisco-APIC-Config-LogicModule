@@ -1,0 +1,297 @@
+//!/lib-groovy/v4
+/*
+ * Read-only probe for the Cisco_APIC_Config design. NOT a module: run it once, by hand, as a
+ * Test Script against ONE APIC, and cancel the editor without saving.
+ *
+ * It logs in once with apic.api.user / apic.api.pass, sends GETs one at a time, logs out.
+ * It prints statuses, counts, sizes, timings, and APIC class and attribute names. It never prints
+ * configuration values, tenant names, the password or the session cookie. LogicMonitor's
+ * cisco.apic snippet may print lines of its own: read the output before sharing it.
+ *
+ * Answers: what cisco.apic does when a query fails; whether the config-only query works through
+ * it; how large each instance's text would be; whether two reads of the same config are identical.
+ */
+import com.santaba.agent.groovy.utils.GroovyScriptHelper as GSH
+import com.logicmonitor.mod.Snippets
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+// No new query starts after this many seconds, so the run ends before a script timeout.
+long BUDGET_SECONDS = 60
+long SIZE_LIMIT = 3L * 1024 * 1024
+String CONFIG_QUERY = 'rsp-subtree=full&rsp-prop-include=config-only'
+
+if (!binding.hasVariable('hostProps')) {
+    println 'PROBE: no hostProps. Run this as a Test Script against an APIC resource.'
+    return 1
+}
+String host = hostProps.get('system.hostname')
+String user = hostProps.get('apic.api.user')
+String pass = hostProps.get('apic.api.pass')
+String port = hostProps.get('apic.api.port') ?: '443'
+if (!host || !user || !pass) {
+    println 'PROBE: system.hostname, apic.api.user or apic.api.pass is not set on this resource.'
+    return 1
+}
+String base = "https://${host}:${port}"
+long started = System.currentTimeMillis()
+def elapsed = { -> (System.currentTimeMillis() - started) / 1000.0 }
+def outOfTime = { -> elapsed() > BUDGET_SECONDS }
+
+// Error text from the APIC or the JVM can carry the address or the user name.
+String cookie = null
+def scrub = { Object text ->
+    String s = String.valueOf(text)
+    [(cookie): '<cookie>', (pass): '<pass>', (host): '<apic>', (user): '<user>'].each { k, v ->
+        if (k) { s = s.replace(k, v) }
+    }
+    s.length() > 200 ? s.substring(0, 200) + '...' : s
+}
+
+// The APIC's answer without the snippet, to compare with what the snippet makes of it.
+// Trusts any certificate, on this connection only: APICs are usually self-signed.
+def rawGet = { String url, String withCookie ->
+    def conn = new URL(url).openConnection()
+    if (conn instanceof HttpsURLConnection) {
+        def trustAll = [
+            checkClientTrusted: { X509Certificate[] c, String a -> },
+            checkServerTrusted: { X509Certificate[] c, String a -> },
+            getAcceptedIssuers: { -> new X509Certificate[0] }
+        ] as X509TrustManager
+        def ssl = SSLContext.getInstance('TLS')
+        ssl.init(null, [trustAll] as TrustManager[], new SecureRandom())
+        conn.setSSLSocketFactory(ssl.socketFactory)
+        conn.setHostnameVerifier({ String h, s -> true } as HostnameVerifier)
+    }
+    conn.setConnectTimeout(10000)
+    conn.setReadTimeout(30000)
+    conn.setRequestProperty('Cookie', withCookie)
+    int status = conn.responseCode
+    def stream = status >= 400 ? conn.errorStream : conn.inputStream
+    [status: status, body: stream ? stream.getText('UTF-8') : '']
+}
+
+def describe = { Object answer ->
+    if (answer == null) { return 'null' }
+    if (!(answer instanceof Map)) {
+        return "${answer.getClass().simpleName}, ${String.valueOf(answer).length()} characters"
+    }
+    def data = answer.imdata
+    def first = (data instanceof List && data) ? data[0] : null
+    def error = first instanceof Map ? first.error?.attributes : null
+    "Map keys=${answer.keySet() as List} totalCount=${answer.totalCount} " +
+        "imdata=${data instanceof List ? data.size() : data}" +
+        (error ? " ERROR code=${error.code} text=${scrub(error.text)}" : '')
+}
+
+// --- config tree to one line per object, as the module will write it -------------------------
+def VOLATILE = ['modTs', 'status', 'childAction', 'lcOwn', 'uid', 'monPolDn', 'configIssues', 'state',
+                'stateQual', 'forceResolve', 'rType', 'tType'] as Set
+def SECRET = ~/(?i).*(pwd|passw|secret|passphrase|privkey|authkey|privatekey|community|^key$).*/
+def NOISE_CLASS = ~/^(fault|health|stats).*|.*Stats$|^[a-z]+Rt[A-Z].*/
+
+def flatten = { Map answer, String rootDn ->
+    def result = [lines: [], volatileSeen: new TreeMap(), secrets: new TreeMap(),
+                  noise: new TreeMap(), noName: 0, childDn: 0, childRn: 0, communities: 0]
+    def todo = new ArrayDeque()
+    answer.imdata.each { todo.push([it, null]) }
+    while (!todo.isEmpty()) {
+        def (Map node, String parent) = todo.pop()
+        node.each { String cls, body ->
+            Map attrs = body.attributes ?: [:]
+            String dn = attrs.dn ?: (parent != null && attrs.rn ? parent + '/' + attrs.rn : null)
+            if (parent != null) {
+                if (attrs.dn) { result.childDn++ }
+                if (attrs.rn) { result.childRn++ }
+            }
+            if (dn == null) {
+                result.noName++
+                dn = (parent ?: rootDn) + '/?' + cls
+            }
+            if (cls ==~ NOISE_CLASS) { result.noise[cls] = (result.noise[cls] ?: 0) + 1 }
+            if (cls == 'snmpCommunityP') { result.communities++ }
+            def shown = []
+            attrs.keySet().sort().each { String name ->
+                String value = attrs[name] == null ? '' : String.valueOf(attrs[name])
+                if (name in ['dn', 'rn'] || value.isEmpty()) { return }
+                if (name in VOLATILE) {
+                    result.volatileSeen[name] = (result.volatileSeen[name] ?: 0) + 1
+                    return
+                }
+                if (name ==~ SECRET) {
+                    String key = cls + '.' + name
+                    result.secrets[key] = (result.secrets[key] ?: 0) + 1
+                }
+                shown << name + '=' + value
+            }
+            result.lines << dn + ' [' + cls + '] ' + shown.join(' ')
+            body.children.each { todo.push([it, dn]) }
+        }
+    }
+    result.lines.sort()
+    long bytes = 0
+    def digest = MessageDigest.getInstance('SHA-256')
+    result.lines.each { String line ->
+        byte[] b = (line + '\n').getBytes('UTF-8')
+        bytes += b.length
+        digest.update(b)
+    }
+    result.bytes = bytes
+    result.hash = digest.digest().encodeHex().toString()
+    result
+}
+
+println '=== 1. Environment'
+println "Groovy ${GroovySystem.version}, Java ${System.getProperty('java.version')}"
+def modLoader = GSH.getInstance(GroovySystem.version)
+    .getScript('Snippets', Snippets.getLoader()).withBinding(getBinding())
+def lmAPIC
+try {
+    lmAPIC = modLoader.load('cisco.apic', '0')
+} catch (Throwable t) {
+    println "PROBE: cannot load cisco.apic: ${t.getClass().name}: ${scrub(t.message)}"
+    return 1
+}
+println 'cisco.apic methods:'
+lmAPIC.getClass().declaredMethods
+    .findAll { !it.synthetic && !it.name.contains('$') && !(it.name in ['main', 'run']) }
+    .collect { "  ${it.name}(${it.parameterTypes*.simpleName.join(', ')}) -> ${it.returnType.simpleName}" }
+    .unique().sort().each { println it }
+
+println '=== 2. Login'
+try {
+    cookie = lmAPIC.getCookie("${base}/api/aaaLogin.json".toString(),
+        JsonOutput.toJson([aaaUser: [attributes: [name: user, pwd: pass]]]))
+} catch (Throwable t) {
+    println "PROBE: login threw ${t.getClass().name}: ${scrub(t.message)}"
+    return 1
+}
+if (!cookie || cookie.size() <= 'APIC-Cookie='.size()) {
+    println 'PROBE: login returned no token. Stopping; not trying again.'
+    return 1
+}
+println "login ok, ${elapsed()} s"
+
+boolean finished = false
+try {
+    println '=== 3. Failed queries: the APIC itself, then the same request through cisco.apic'
+    def cases = [
+        ['object that does not exist', "${base}/api/mo/uni/tn-LMProbeNoSuchTenant.json?${CONFIG_QUERY}", cookie],
+        ['class that does not exist', "${base}/api/class/lmProbeNoSuchClass.json", cookie],
+        ['invalid session cookie', "${base}/api/class/fvTenant.json", 'APIC-Cookie=invalid'],
+        ['connection refused', 'https://127.0.0.1:1/api/class/fvTenant.json', 'APIC-Cookie=invalid'],
+    ]
+    cases.each { String label, url, String withCookie ->
+        println "${label}:"
+        try {
+            def raw = rawGet(url.toString(), withCookie)
+            def parsed
+            try { parsed = new JsonSlurper().parseText(raw.body) } catch (Exception e) { parsed = raw.body }
+            println "  APIC:       HTTP ${raw.status}, ${describe(parsed)}"
+        } catch (Throwable t) {
+            println "  APIC:       threw ${t.getClass().name}"
+        }
+        try {
+            println "  cisco.apic: returned ${describe(lmAPIC.getData(url.toString(), withCookie))}"
+        } catch (Throwable t) {
+            println "  cisco.apic: threw ${t.getClass().name}: ${scrub(t.message)}"
+        }
+    }
+
+    println '=== 4. Controllers'
+    try {
+        def answer = lmAPIC.getData(
+            "${base}/api/class/topSystem.json?query-target-filter=eq(topSystem.role,%22controller%22)".toString(), cookie)
+        def nodes = answer.imdata.collect { it.topSystem?.attributes ?: [:] }
+        println "controllers=${nodes.size()} with oobMgmtAddr=${nodes.count { it.oobMgmtAddr && it.oobMgmtAddr != '0.0.0.0' }} " +
+            "with inbMgmtAddr=${nodes.count { it.inbMgmtAddr && it.inbMgmtAddr != '0.0.0.0' }} " +
+            "versions=${nodes*.version.unique()}"
+    } catch (Throwable t) {
+        println "topSystem query failed: ${t.getClass().name}: ${scrub(t.message)}"
+    }
+
+    println '=== 5. Configuration size, through cisco.apic'
+    def targets = [['infra', 'uni/infra'], ['fabric', 'uni/fabric'], ['aaa', 'uni/userext']]
+    try {
+        def tenants = lmAPIC.getData("${base}/api/node/class/fvTenant.json".toString(), cookie)
+            .imdata.collect { it.fvTenant.attributes }
+        println "tenants=${tenants.size()} with '.' in the name=${tenants.count { it.name.contains('.') }} " +
+            "with ':' in the name=${tenants.count { it.name.contains(':') }}"
+        tenants.eachWithIndex { t, n -> targets << ["tenant #${n + 1}".toString(), t.dn] }
+    } catch (Throwable t) {
+        println "tenant query failed: ${t.getClass().name}: ${scrub(t.message)}"
+    }
+
+    def volatileSeen = new TreeMap(), secrets = new TreeMap(), noise = new TreeMap()
+    int communities = 0, done = 0, failed = 0, skipped = 0, over = 0
+    long largest = 0
+    def first = [:]
+    targets.each { String label, String dn ->
+        if (outOfTime()) { skipped++; return }
+        long t0 = System.currentTimeMillis()
+        try {
+            def answer = lmAPIC.getData("${base}/api/mo/${dn}.json?${CONFIG_QUERY}".toString(), cookie)
+            long ms = System.currentTimeMillis() - t0
+            if (!(answer instanceof Map) || !(answer.imdata instanceof List) || !answer.imdata ||
+                    answer.imdata[0].error) {
+                failed++
+                println "${label}: NO CONFIG, ${describe(answer)}, ${ms} ms"
+                return
+            }
+            def flat = flatten(answer, dn)
+            done++
+            largest = Math.max(largest, flat.bytes)
+            if (flat.bytes > SIZE_LIMIT) { over++ }
+            [[volatileSeen, flat.volatileSeen], [secrets, flat.secrets], [noise, flat.noise]].each { all, one ->
+                one.each { k, v -> all[k] = (all[k] ?: 0) + v }
+            }
+            communities += flat.communities
+            if (label in ['infra', 'fabric', 'tenant #1']) { first[label] = [dn: dn, hash: flat.hash, lines: flat.lines] }
+            println "${label}: objects=${flat.lines.size()} text=${flat.bytes.intdiv(1024)} KiB " +
+                "time=${ms} ms children with dn=${flat.childDn} rn=${flat.childRn} neither=${flat.noName}" +
+                (flat.bytes > SIZE_LIMIT ? '  OVER 3 MiB' : '')
+        } catch (Throwable t) {
+            failed++
+            println "${label}: threw ${t.getClass().name} after ${System.currentTimeMillis() - t0} ms"
+        }
+    }
+    println "read=${done} failed=${failed} skipped for time=${skipped} over 3 MiB=${over} largest=${largest.intdiv(1024)} KiB"
+
+    println '=== 6. Same query twice: is the text identical?'
+    first.each { String label, Map before ->
+        if (outOfTime()) { println "${label}: skipped for time"; return }
+        try {
+            def again = flatten(lmAPIC.getData("${base}/api/mo/${before.dn}.json?${CONFIG_QUERY}".toString(), cookie), before.dn)
+            if (again.hash == before.hash) { println "${label}: identical"; return }
+            def a = before.lines as Set, b = again.lines as Set
+            def classes = ((a - b) + (b - a)).collect { (it =~ / \[(\w+)\] /)[0][1] }.countBy { it }
+            println "${label}: DIFFERENT, lines by class: ${classes}"
+        } catch (Throwable t) {
+            println "${label}: threw ${t.getClass().name}"
+        }
+    }
+
+    println '=== 7. What the text would contain'
+    println "volatile attributes still returned by config-only: ${volatileSeen ?: 'none'}"
+    println "fault, health, stats or relation-target classes: ${noise ?: 'none'}"
+    println "attributes with a secret-looking name and a value: ${secrets ?: 'none'}"
+    println "SNMP community objects (the community string is part of the object's name): ${communities}"
+    finished = true
+} finally {
+    try {
+        lmAPIC.logoutSession("${base}/api/aaaLogout.json".toString(), cookie)
+        println 'logged out'
+    } catch (Throwable t) {
+        println "logout threw ${t.getClass().name}; the session expires by itself"
+    }
+    println "=== Probe ${finished ? 'complete' : 'DID NOT FINISH'}, ${elapsed()} s"
+}
+return 0
