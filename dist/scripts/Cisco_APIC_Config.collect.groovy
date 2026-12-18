@@ -170,6 +170,12 @@ def infraPart = { String rel ->
     String group = rel.startsWith('funcprof/') ? prefixOf(rel.substring('funcprof/'.length())) : ''
     group == 'accbundle' ? 'infra-bundles' : group == 'accportgrp' ? 'infra-accessports' : 'infra-other'
 }
+def VOLATILE = [
+    [type: 'aaaKafkaSubscription', attr: 'descr', value: ~/kafka health check at timestamp \d+/],
+]
+def rewritten = { String type, String name, String value ->
+    VOLATILE.any { it.type == type && it.attr == name && it.value.matcher(value).matches() }
+}
 def quoted = { String value ->
     if (!(value =~ /[\s"\\]/)) { return value }
     '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + '"'
@@ -197,7 +203,7 @@ return apicRun { Map session ->
                 def text = new StringBuilder(rel ?: '.').append(' [').append(object.type).append(']')
                 object.attrs.keySet().sort().each { String name ->
                     String value = object.attrs[name] == null ? '' : object.attrs[name].toString()
-                    if (value && !(name in skipAttrs)) { text.append(' ').append(name).append('=').append(quoted(value)) }
+                    if (value && !(name in skipAttrs) && !rewritten(object.type, name, value)) { text.append(' ').append(name).append('=').append(quoted(value)) }
                 }
                 parts[tree.idOf(rel)] << text.toString()
             }

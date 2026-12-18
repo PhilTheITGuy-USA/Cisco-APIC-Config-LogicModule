@@ -16,6 +16,16 @@ def infraPart = { String rel ->
     group == 'accbundle' ? 'infra-bundles' : group == 'accportgrp' ? 'infra-accessports' : 'infra-other'
 }
 
+// Values the fabric rewrites by itself on a schedule, never a person: left out, or every poll would
+// store a new version. Each is narrow, so a description someone typed is still a change.
+def VOLATILE = [
+    // A Kafka export subscriber (Nexus Dashboard) stamps its health check into the description hourly.
+    [type: 'aaaKafkaSubscription', attr: 'descr', value: ~/kafka health check at timestamp \d+/],
+]
+def rewritten = { String type, String name, String value ->
+    VOLATILE.any { it.type == type && it.attr == name && it.value.matcher(value).matches() }
+}
+
 def quoted = { String value ->
     if (!(value =~ /[\s"\\]/)) { return value }
     '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + '"'
@@ -47,7 +57,7 @@ return apicRun { Map session ->
                 def text = new StringBuilder(rel ?: '.').append(' [').append(object.type).append(']')
                 object.attrs.keySet().sort().each { String name ->
                     String value = object.attrs[name] == null ? '' : object.attrs[name].toString()
-                    if (value && !(name in skipAttrs)) { text.append(' ').append(name).append('=').append(quoted(value)) }
+                    if (value && !(name in skipAttrs) && !rewritten(object.type, name, value)) { text.append(' ').append(name).append('=').append(quoted(value)) }
                 }
                 parts[tree.idOf(rel)] << text.toString()
             }

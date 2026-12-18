@@ -58,7 +58,11 @@ def fabric = { ->
         'uni/fabric': [['fabricInst', 'uni/fabric', [:]],
                        ['commCipher', 'uni/fabric/comm-default/https/cph-X', [id: 'X', state: 'enabled']]],
         'uni/userext': [['aaaUserEp', 'uni/userext', [pwdStrengthCheck: 'yes']],
-                        ['aaaUser', 'uni/userext/user-admin', [name: 'admin']]],
+                        ['aaaUser', 'uni/userext/user-admin', [name: 'admin']],
+                        ['aaaKafkaSubscription', 'uni/userext/kafkaext/kafkaSubID-subid_vision',
+                         [descr: 'kafka health check at timestamp 1797534128', subExpirySecs: '90000']],
+                        ['aaaKafkaSubscription', 'uni/userext/kafkaext/kafkaSubID-subid_ops',
+                         [descr: 'set by hand', subExpirySecs: '90000']]],
     ]
 }
 def configs = { Map r -> r.out.trim() ? new JsonSlurper().parseText(r.out).data.collectEntries { k, v -> [k, v.configuration] } : [:] }
@@ -153,6 +157,13 @@ def after = configs(t.run(COLLECT, PROPS))
 t.same('one change touches one instance', after.findAll { k, v -> got[k] != v }.keySet() as List, ['tenant-common-networks'])
 t.same('one change touches one line',
     (body(after['tenant-common-networks']) - body(got['tenant-common-networks'])).size(), 1)
+
+fabric()
+FakeApic.trees['uni/userext'][2][2].descr = 'kafka health check at timestamp 1797537759'
+t.same('a Kafka subscriber\'s health-check timestamp is not a change', configs(t.run(COLLECT, PROPS)), got)
+t.same('the subscription is kept without its stamp; a real description stays', body(got['aaa']).findAll { it.contains('kafka') }, [
+    'kafkaext/kafkaSubID-subid_ops [aaaKafkaSubscription] descr="set by hand" subExpirySecs=90000',
+    'kafkaext/kafkaSubID-subid_vision [aaaKafkaSubscription] subExpirySecs=90000'])
 
 fabric()
 def ignored = configs(t.run(COLLECT, PROPS + ['apic.config.ignore.attrs': 'scope, arpFlood', 'apic.config.ignore.classes': 'fvC.*']))

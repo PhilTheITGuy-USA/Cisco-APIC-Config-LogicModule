@@ -258,6 +258,7 @@ These turn APIC JSON into stable, line-diffable text.
 1. Take each object's `dn` and write it relative to the object queried (`BD-Web`, not `uni/tn-Prod/BD-Web`), which saves about 7%. The header names the root.
 2. Drop only classes matching `apic.config.ignore.classes`. There is no built-in class deny list: under `config-only` the original one (`^fault`, `^health`, `^stats`, `Rt`) matched real configuration such as route summarization (`bgpRtSummPol`) and statistics policies (`statsColl`).
 3. Strip `dn`, `rn` and anything in `apic.config.ignore.attrs`. Of the attributes first listed as volatile, only `state` came back, on `commCipher`, `latencyPtpMode`, `pkiCertReq` and `pkiCsyncPolicy`. Keep it: on a cipher it is the enabled setting.
+   - Values the fabric itself rewrites on a schedule are left out by a short fixed list in the collection script (`VOLATILE`), each matched on class, attribute and value so a description someone typed is still a change. The one entry so far, seen on UK1 on 2026-12-18: an `aaaKafkaSubscription` (a Kafka export subscriber, here Nexus Dashboard) has its `descr` rewritten hourly as `kafka health check at timestamp <epoch>`, which stored a new `aaa` version and raised a change alert on every poll.
 4. Drop attributes whose value is an empty string, so the file shows only what is set.
 5. Sort objects by `dn` and attributes by name.
 6. Write one line per object: `<relative dn> [<class>] attr1=value1 attr2=value2 …`. Quote values with spaces as `attr="value"`, and escape line breaks.
@@ -313,7 +314,7 @@ Built in this repository; see `CLAUDE.md` for the layout and commands.
 - [ ] In BATCHSCRIPT, does omitting one instance raise "cannot be retrieved" for just that instance? LogicMonitor's own batch ConfigSource omits failed instances; the alert is still to be seen in the portal.
 - [ ] Can an Any Change alert message include the diff text through a token?
 - [ ] Is there a BATCHSCRIPT output size limit beyond 3 MiB per instance?
-- [x] Answered: none seen. Two reads seconds apart were identical for the two largest trees; a longer gap is still to be tested.
+- [x] Answered: one. Two reads seconds apart were identical for the two largest trees; an hour apart (UK1, 2026-12-18, as a module) 23 of 24 instances stayed unchanged and `aaa` changed on every poll through an `aaaKafkaSubscription` timestamp, now left out (see Normalization rules, step 3). Other fabrics may have subscribers of their own.
 - [x] Answered: all six fabrics fit; see Instances.
 - [x] Answered: UK1 and UK2 have 3 APICs each with the `CiscoAPIC` category, in their own groups under a UK folder, beside CIMC, leaf and spine resources.
 - [ ] Can the finished module be imported through the LogicMonitor REST API, or only pasted in the UI?

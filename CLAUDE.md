@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this repo is
 
 One ConfigSource, `Cisco_APIC_Config`: it reads the configuration of a Cisco ACI fabric from the APIC
-REST API and alerts on every change. Phase 1 was built 2026-12-16 and has not yet been imported.
+REST API and alerts on every change. Phase 1 was built 2026-12-16; the customer imported it 2026-12-18 and runs it on one UK1 APIC.
 
 - `README.md` -- setup and properties
 - `docs/design.md` -- research, spec, fabric layout, measured sizes, open questions, later phases
@@ -63,5 +63,10 @@ Lint must show 0 errors and exactly two WARNs: ConfigSource shared-checks-only, 
   trying a wrong password on three controllers every hour could lock the account.
 - **No class deny list.** Classes that look like statistics or health (`statsColl`, `bgpRtSummPol`) are
   real configuration under `config-only`, and so is `state` on a cipher.
+- **Values the fabric rewrites by itself go in `VOLATILE`** in the collection script, matched on class,
+  attribute and value, never a whole attribute everywhere: an hourly Kafka health-check timestamp in
+  `aaaKafkaSubscription` `descr` made `aaa` store a version every poll (UK1, 2026-12-18).
+- **Never put `v1.0.0` (`APIC_MODULE`) up casually**: it is in every header, so a new value stores a
+  version and raises a change alert on every instance of every fabric.
 - `query-target=subtree` gives every object its `dn`; `rsp-subtree=full` gives children none.
 - `apic.config.collect=true` goes on one APIC, never on a group: some hold leaf, spine and CIMC too.
