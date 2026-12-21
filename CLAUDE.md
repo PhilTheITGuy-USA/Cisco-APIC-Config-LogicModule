@@ -11,7 +11,7 @@ REST API and alerts on every change. Phase 1 was built 2026-12-16; the customer 
 - `docs/design.md` -- research, spec, fabric layout, measured sizes, open questions, later phases
 - **The one verification record:** `docs/verification.md`
 
-**Private, custom work** (user, 2026-12-16): any GitHub repo made for this stays private. Real fabric
+**Custom work, public repo** (user, 2026-12-21; private until then). Scrub before every push. Real fabric
 and APIC names go only in the gitignored `CLAUDE.local.md` and in `..\lab-scrub\scrub.py`'s map;
 tracked files use `FabA` to `FabD`, `UK1` and `UK2`.
 
@@ -25,8 +25,8 @@ tracked files use `FabA` to `FabD`, `UK1` and `UK2`.
 - `tests/` -- `harness.groovy` runs the built scripts against `stubs/`, where `FakeApic.groovy` is an
   in-memory fabric behind a fake `cisco.apic` snippet. It copies what the probes saw on a Collector;
   change it only when a real APIC shows something else.
-- `reference/` -- LogicMonitor's exported `addCategory_Cisco_APIC` and `Cisco_APIC_Tenants`. Never edit
-  or ship. **Trust them: many customers run them without failures** (user, 2026-12-16). Where they and
+- `reference/` -- LogicMonitor's exported `addCategory_Cisco_APIC` and `Cisco_APIC_Tenants`, local only:
+  gitignored and removed from history when the repo went public (2026-12-21). Never edit, ship or commit. **Trust them: many customers run them without failures** (user, 2026-12-16). Where they and
   the design differ on how to talk to the APIC, follow them.
 - `tools/apic_probe*.txt` -- the read-only probes, pasted by hand into a Test Script.
 - `dist/` is generated, never edited by hand, and **committed here** (user, 2026-12-16), unlike the

@@ -4,6 +4,9 @@ __pycache__/
 # Real fabric, APIC and customer names, kept out of the repo
 CLAUDE.local.md
 
+# LogicMonitor's own exported modules: local reference only, never published
+reference/
+
 .DS_Store
 Thumbs.db
 desktop.ini
